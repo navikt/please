@@ -1,5 +1,8 @@
 package no.nav.please.plugins
 
+import arrow.core.Either
+import arrow.core.raise.either
+import arrow.core.raise.ensureNotNull
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
@@ -8,6 +11,7 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import no.nav.please.varsler.*
 import no.nav.please.varsler.IncomingDialogMessageFlow.isSubscribedToRedisPubSub
 import no.nav.please.varsler.logger
@@ -52,7 +56,7 @@ fun Application.configureRouting(
                 }
             }
         }
-        authenticate("AzureOrTokenX") {
+        authenticate(AZURE_OR_TOKENX) {
             post("/notify-subscribers") {
                 val dialogNotification = call.receive<NyDialogNotification>()
                 call.respond(status = HttpStatusCode.OK, message = "")
@@ -81,7 +85,9 @@ fun Application.configureRouting(
                             return@post
                         }
 
-                        ticketHandler.generateTicket(subject, payload)
+                        ticketHandler.generateTicket(
+                            AnsattSubscription(subject, externalUserPin, payload.events ?: EventType.entries)
+                        )
                             .fold({ error ->
                                 error.log()
                                 call.respond(HttpStatusCode.InternalServerError, "Internal error")
@@ -99,7 +105,43 @@ fun Application.configureRouting(
                 }
             }
         }
+        authenticate(TOKENX) {
+            post("/ws-auth-ticket/bruker") {
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                val result: Either<BrukerTicketError, WellFormedTicket> = either {
+                    val pid = ensureNotNull(call.validatedBrukerPid()) { BrukerTicketError.InvalidUser }
+                    ticketHandler.generateTicket(BrukerSubscription(pid))
+                        .mapLeft { BrukerTicketError.TicketUnavailable }
+                        .bind()
+                }
+                result.fold({ error ->
+                        when (error) {
+                            BrukerTicketError.InvalidUser ->
+                                call.respondTicketProblem(HttpStatusCode.Forbidden, "Required user claims are missing or invalid")
+                            BrukerTicketError.TicketUnavailable -> {
+                                logger.error("Could not issue citizen WebSocket ticket")
+                                call.respondTicketProblem(HttpStatusCode.InternalServerError, "Could not issue ticket")
+                            }
+                        }
+                    },
+                    { ticket -> call.respondText(ticket.value) }
+                )
+            }
+        }
     }
+}
+
+private enum class BrukerTicketError { InvalidUser, TicketUnavailable }
+
+@Serializable
+private data class TicketProblem(val title: String, val status: Int)
+
+private suspend fun ApplicationCall.respondTicketProblem(status: HttpStatusCode, title: String) {
+    respondText(
+        Json.encodeToString(TicketProblem(title, status.value)),
+        ContentType.parse("application/problem+json"),
+        status
+    )
 }
 
 @Serializable

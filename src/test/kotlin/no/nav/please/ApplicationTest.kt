@@ -49,7 +49,9 @@ class ApplicationTest : StringSpec({
         testApplication {
             client = createClient {
                 install(WebSockets)
-                install(Logging)
+                install(Logging) {
+                    sanitizeHeader { it == HttpHeaders.Authorization }
+                }
                 install(ContentNegotiation) {
                     json(Json { ignoreUnknownKeys = true })
                     formData()
@@ -132,7 +134,7 @@ class ApplicationTest : StringSpec({
         }
     }
 
-    "should reestablish websocket and reuse subscription" {
+    "should require a fresh employee ticket to reconnect" {
         withMocks { client ->
             val veileder1 = "Z123123"
             val subscriptionKey1 = "12345678911"
@@ -147,15 +149,72 @@ class ApplicationTest : StringSpec({
                 logger.info("Received message, closing websocket for subscriptionKey 1")
                 close(CloseReason(CloseReason.Codes.NORMAL, "Bye"))
             }
+            val freshTicket = client.getWsToken(subscriptionKey1, getAzureToken(veileder1))
             client.webSocket("/ws") {
-                logger.info("Reestablish session with same token")
-                awaitAuthInTest(veileder1token)
+                send(Frame.Text(veileder1token))
+                receiveStringWithTimeout() shouldBe SocketResponse.INVALID_TOKEN.name
+                awaitAuthInTest(freshTicket)
                 receiveAfter {
                     client.notifySubscribers(subscriptionKey1, EventType.NY_DIALOGMELDING_FRA_BRUKER_TIL_NAV)
                 } shouldBe EventType.NY_DIALOGMELDING_FRA_BRUKER_TIL_NAV
                 logger.info("Posting to veilarbdialog for test-subscriptionKey 1")
                 logger.info("Received message, closing websocket for subscriptionKey 1")
                 close(CloseReason(CloseReason.Codes.NORMAL, "Bye"))
+            }
+        }
+    }
+
+    "should subscribe only to the citizen in the TokenX token and only to messages from Nav" {
+        withMocks { client ->
+            val pid = "12345678910"
+            val otherPid = "12345678911"
+            val token = citizenToken(mapOf("pid" to pid, "acr" to "idporten-loa-high"))
+            val response = client.post("/ws-auth-ticket/bruker") {
+                bearerAuth(token)
+                contentType(ContentType.Application.Json)
+                setBody(getTicketBody(otherPid, listOf(EventType.NY_DIALOGMELDING_FRA_BRUKER_TIL_NAV)))
+            }
+            response.status shouldBe HttpStatusCode.OK
+            response.headers[HttpHeaders.CacheControl] shouldBe "no-store"
+            val firstTicket = response.bodyAsText()
+            val secondResponse = client.post("/ws-auth-ticket/bruker") {
+                bearerAuth(citizenToken(mapOf("pid" to pid, "acr" to "Level4")))
+            }
+            secondResponse.status shouldBe HttpStatusCode.OK
+            val secondTicket = secondResponse.bodyAsText()
+            val initialListenerCount = WsConnectionHolder.dialogListeners.values.sumOf { it.size }
+            client.webSocket("/ws") {
+                awaitAuthInTest(firstTicket)
+                client.webSocket("/ws") {
+                    send(Frame.Text(firstTicket))
+                    receiveStringWithTimeout() shouldBe SocketResponse.INVALID_TOKEN.name
+                    awaitAuthInTest(secondTicket)
+                    close(CloseReason(CloseReason.Codes.NORMAL, "Bye"))
+                }
+                awaitListenerCount(initialListenerCount + 1)
+                receiveAfter {
+                    client.notifySubscribers(otherPid, EventType.NY_DIALOGMELDING_FRA_NAV_TIL_BRUKER)
+                    client.notifySubscribers(pid, EventType.NY_DIALOGMELDING_FRA_BRUKER_TIL_NAV)
+                    client.notifySubscribers(pid, EventType.NY_DIALOGMELDING_FRA_NAV_TIL_BRUKER)
+                } shouldBe EventType.NY_DIALOGMELDING_FRA_NAV_TIL_BRUKER
+                WsConnectionHolder.dialogListeners[otherPid].orEmpty().size shouldBe 0
+            }
+            awaitListenerCount(initialListenerCount)
+        }
+    }
+
+    "should reject tokens for the wrong issuer or audience and invalid citizen claims" {
+        withMocks { client ->
+            val claims = mapOf("pid" to "12345678910", "acr" to "idporten-loa-high")
+            client.post("/ws-auth-ticket/bruker").status shouldBe HttpStatusCode.Unauthorized
+            val cases = listOf(
+                server.issueToken(audience = "please-tokenx", claims = claims).serialize() to HttpStatusCode.Unauthorized,
+                citizenToken(claims, audience = "other-app") to HttpStatusCode.Unauthorized,
+                citizenToken(claims - "pid") to HttpStatusCode.Forbidden,
+                citizenToken(claims + ("acr" to "Level3")) to HttpStatusCode.Forbidden
+            )
+            for ((token, expectedStatus) in cases) {
+                client.post("/ws-auth-ticket/bruker") { bearerAuth(token) }.status shouldBe expectedStatus
             }
         }
     }
@@ -246,10 +305,13 @@ class ApplicationTest : StringSpec({
         ) {
             val wellKnownUrl = server.wellKnownUrl(acceptedIssuer)
             config = MapApplicationConfig(
-                "no.nav.security.jwt.issuers.size" to "1",
+                "no.nav.security.jwt.issuers.size" to "2",
                 "no.nav.security.jwt.issuers.0.issuer_name" to acceptedIssuer,
                 "no.nav.security.jwt.issuers.0.discoveryurl" to "$wellKnownUrl",
                 "no.nav.security.jwt.issuers.0.accepted_audience" to acceptedAudience,
+                "no.nav.security.jwt.issuers.1.issuer_name" to "TokenX",
+                "no.nav.security.jwt.issuers.1.discoveryurl" to server.wellKnownUrl("tokenx").toString(),
+                "no.nav.security.jwt.issuers.1.accepted_audience" to "please-tokenx",
                 "topic.ny-dialog" to testTopic,
                 "valkey.host" to "rediss://localhost:6379",
                 "valkey.channel" to "dab.dialog-events-v1",
@@ -297,6 +359,9 @@ fun getTicketBody(subscriptionKey: String, events: List<EventType>?): String {
 }
 
 fun getAzureToken(navIdent: String) = ApplicationTest.server.issueToken(subject = navIdent, claims = mapOf("NAVident" to navIdent, "oid" to UUID.randomUUID())).serialize()
+
+private fun citizenToken(claims: Map<String, Any>, audience: String = "please-tokenx") =
+    ApplicationTest.server.issueToken(issuerId = "tokenx", audience = audience, claims = claims).serialize()
 
 suspend fun HttpClient.getWsToken(subscriptionKey: String, accessToken: String, events: List<EventType>? = null) : String {
     val (status, body) = this.post("/ws-auth-ticket") {
