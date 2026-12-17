@@ -1,7 +1,9 @@
 package no.nav.please.plugins
 
 import arrow.core.Either
+import arrow.core.flatten
 import arrow.core.raise.either
+import arrow.core.raise.ensure
 import arrow.core.raise.ensureNotNull
 import io.ktor.http.*
 import io.ktor.server.application.*
@@ -15,7 +17,6 @@ import kotlinx.serialization.json.Json
 import no.nav.please.varsler.*
 import no.nav.please.varsler.IncomingDialogMessageFlow.isSubscribedToRedisPubSub
 import no.nav.please.varsler.logger
-import no.nav.security.token.support.v3.TokenValidationContextPrincipal
 import java.util.*
 
 fun Application.configureRouting(
@@ -64,57 +65,28 @@ fun Application.configureRouting(
             }
 
             post("/ws-auth-ticket") {
-                try {
-                    try {
-                        val subject = call.getClaim("sub") ?: throw IllegalArgumentException("No subject claim found")
-                        val payload = call.receive<TicketRequest>()
-
-                        // TODO: Authorization only necessary when NAV employee sends message to external user - check if subject is NAVident
-
-                        val externalUserPin = payload.subscriptionKey // TODO: Must be obvious that subscriptionKey is always a PIN?
-                        val employeeAzureId = call.getClaim("oid") ?: throw RuntimeException("No oid claim found")
-
-                        val isAuthorized: Boolean = navEmployeeIsAuthorized(UUID.fromString(employeeAzureId), externalUserPin)
-                            .fold({
-                                call.respond(HttpStatusCode.InternalServerError, "Failed to handle auth ticket, internal error when checking auth: ${it.message}")
-                                return@post
-                            }, { it })
-
-                        if (!isAuthorized) {
-                            call.respond(HttpStatusCode.Forbidden, "Not authorized to send message to the external user")
-                            return@post
-                        }
-
-                        ticketHandler.generateTicket(
-                            AnsattSubscription(subject, externalUserPin, payload.events ?: EventType.entries)
-                        )
-                            .fold({ error ->
-                                error.log()
-                                call.respond(HttpStatusCode.InternalServerError, "Internal error")
-                            }, { ticket ->
-                                call.respondText(ticket.value)
-                            })
-                    } catch (e: CannotTransformContentToTypeException) {
-                        call.respond(HttpStatusCode.BadRequest, "Invalid payload")
-                    }
-                } catch (e: IllegalArgumentException) {
-                    call.respond(HttpStatusCode.BadRequest, "Invalid auth")
-                } catch (e: Throwable) {
-                    call.respond(HttpStatusCode.InternalServerError, "Internal error ${e.message}")
-                    logger.warn("Internal error", e)
-                }
+                either {
+                    val subscription = call.authorizedEmployeeSubscription(navEmployeeIsAuthorized).bind()
+                    ticketHandler.generateTicket(subscription).mapLeft {
+                        it.log()
+                        EmployeeTicketError.TicketUnavailable
+                    }.bind()
+                }.fold(
+                    { error -> call.respond(error.status, error.message) },
+                    { ticket -> call.respondText(ticket.value) }
+                )
             }
         }
         authenticate(TOKENX) {
             post("/ws-auth-ticket/bruker") {
                 call.response.header(HttpHeaders.CacheControl, "no-store")
-                val result: Either<BrukerTicketError, WellFormedTicket> = either {
-                    val pid = ensureNotNull(call.validatedBrukerPid()) { BrukerTicketError.InvalidUser }
+                either {
+                    val pid = call.validatedBrukerPid().mapLeft { BrukerTicketError.InvalidUser }.bind()
                     ticketHandler.generateTicket(BrukerSubscription(pid))
                         .mapLeft { BrukerTicketError.TicketUnavailable }
                         .bind()
                 }
-                result.fold({ error ->
+                    .fold({ error ->
                         when (error) {
                             BrukerTicketError.InvalidUser ->
                                 call.respondTicketProblem(HttpStatusCode.Forbidden, "Required user claims are missing or invalid")
@@ -131,7 +103,45 @@ fun Application.configureRouting(
     }
 }
 
-private enum class BrukerTicketError { InvalidUser, TicketUnavailable }
+private suspend fun ApplicationCall.authorizedEmployeeSubscription(
+    navEmployeeIsAuthorized: NavEmployeeIsAuthorized
+): Either<EmployeeTicketError, AnsattSubscription> = either {
+    val subject = ensureNotNull(getClaim("sub")?.toString()) { EmployeeTicketError.InvalidAuth }
+    val payload = Either.catch { receive<TicketRequest>() }.mapLeft {
+        when (it) {
+            is BadRequestException, is CannotTransformContentToTypeException -> EmployeeTicketError.InvalidPayload
+            else -> {
+                logger.warn("Could not read employee ticket request")
+                EmployeeTicketError.TicketUnavailable
+            }
+        }
+    }.bind()
+    val oid = ensureNotNull(getClaim("oid")?.toString()) {
+        logger.warn("Missing oid claim for employee ticket request")
+        EmployeeTicketError.TicketUnavailable
+    }
+    val employeeId = Either.catch { UUID.fromString(oid) }.mapLeft { EmployeeTicketError.InvalidAuth }.bind()
+    val isAuthorized = Either.catch { navEmployeeIsAuthorized(employeeId, payload.subscriptionKey) }
+        .flatten()
+        .mapLeft {
+            logger.warn("Could not check employee access for ticket request")
+            EmployeeTicketError.TicketUnavailable
+        }.bind()
+    ensure(isAuthorized) { EmployeeTicketError.AccessDenied }
+
+    AnsattSubscription(subject, payload.subscriptionKey, payload.events ?: listOf(EventType.NY_DIALOGMELDING_FRA_BRUKER_TIL_NAV))
+}
+
+private enum class EmployeeTicketError(val status: HttpStatusCode, val message: String) {
+    InvalidAuth(HttpStatusCode.BadRequest, "Invalid auth"),
+    InvalidPayload(HttpStatusCode.BadRequest, "Invalid payload"),
+    AccessDenied(HttpStatusCode.Forbidden, "Not authorized to send message to the external user"),
+    TicketUnavailable(HttpStatusCode.InternalServerError, "Internal error")
+}
+private enum class BrukerTicketError {
+    InvalidUser,
+    TicketUnavailable
+}
 
 @Serializable
 private data class TicketProblem(val title: String, val status: Int)
@@ -149,7 +159,3 @@ data class NyDialogNotification(
     val subscriptionKey: String,
     val eventType: EventType
 )
-
-private fun ApplicationCall.getClaim(name: String): String? =
-    this.authentication.principal<TokenValidationContextPrincipal>()
-        ?.context?.anyValidClaims?.get(name)?.toString()

@@ -1,5 +1,9 @@
 package no.nav.please.plugins
 
+import arrow.core.Either
+import arrow.core.raise.either
+import arrow.core.raise.ensure
+import arrow.core.raise.ensureNotNull
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
 import no.nav.security.token.support.v3.IssuerConfig
@@ -33,9 +37,16 @@ fun Application.configureAuthentication() {
 
 private val pidFormat = Regex("[0-9]{11}")
 private val highAssuranceLevels = setOf("idporten-loa-high", "Level4")
-internal fun ApplicationCall.validatedBrukerPid(): String? {
-    val claims = principal<TokenValidationContextPrincipal>()?.context?.anyValidClaims ?: return null
-    val assurance = claims.get("acr") as? String ?: return null
-    if (assurance !in highAssuranceLevels) return null
-    return (claims.get("pid") as? String)?.takeIf(pidFormat::matches)
+
+internal enum class BrukerClaimError { InvalidPid, InsufficientAssurance }
+
+internal fun ApplicationCall.getClaim(name: String): Any? =
+    principal<TokenValidationContextPrincipal>()?.context?.anyValidClaims?.get(name)
+
+internal fun ApplicationCall.validatedBrukerPid(): Either<BrukerClaimError, String> = either {
+    val assurance = getClaim("acr") as? String
+    ensure(assurance in highAssuranceLevels) { BrukerClaimError.InsufficientAssurance }
+    val pid = ensureNotNull(getClaim("pid") as? String) { BrukerClaimError.InvalidPid }
+    ensure(pidFormat.matches(pid)) { BrukerClaimError.InvalidPid }
+    pid
 }

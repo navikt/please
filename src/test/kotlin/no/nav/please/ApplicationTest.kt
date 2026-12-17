@@ -1,8 +1,5 @@
 package no.nav.please
 
-import com.github.tomakehurst.wiremock.WireMockServer
-import com.github.tomakehurst.wiremock.client.WireMock
-import com.github.tomakehurst.wiremock.client.WireMock.aResponse
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
@@ -134,6 +131,18 @@ class ApplicationTest : StringSpec({
         }
     }
 
+    "should reject a malformed employee ticket request" {
+        withMocks { client ->
+            val response = client.post("/ws-auth-ticket") {
+                bearerAuth(getAzureToken("Z123123"))
+                contentType(ContentType.Application.Json)
+                setBody("{")
+            }
+            response.status shouldBe HttpStatusCode.BadRequest
+            response.bodyAsText() shouldBe "Invalid payload"
+        }
+    }
+
     "should require a fresh employee ticket to reconnect" {
         withMocks { client ->
             val veileder1 = "Z123123"
@@ -211,6 +220,7 @@ class ApplicationTest : StringSpec({
                 server.issueToken(audience = "please-tokenx", claims = claims).serialize() to HttpStatusCode.Unauthorized,
                 citizenToken(claims, audience = "other-app") to HttpStatusCode.Unauthorized,
                 citizenToken(claims - "pid") to HttpStatusCode.Forbidden,
+                citizenToken(claims + ("pid" to 12345678910L)) to HttpStatusCode.Forbidden,
                 citizenToken(claims + ("acr" to "Level3")) to HttpStatusCode.Forbidden
             )
             for ((token, expectedStatus) in cases) {
@@ -425,13 +435,3 @@ fun TestApplicationBuilder.mockAzureAdMachineTokenRequest() {
     }
 }
 
-fun mockAzureAdMachineTokenRequest(wireMockServer: WireMockServer) {
-    wireMockServer.stubFor(
-        WireMock
-            .post(WireMock.urlEqualTo("/tokenEndpoint"))
-            .willReturn(aResponse()
-                .withHeader("Content-Type", "application/json")
-                .withBody("""{ "access_token": "shiningToken", "expires_in": 10 }""")
-            )
-    )
-}
