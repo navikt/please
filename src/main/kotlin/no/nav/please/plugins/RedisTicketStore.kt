@@ -86,7 +86,7 @@ class RedisTicketStore(val jedis: JedisPooled): TicketStore {
                     )
                     is AnsattSubscription -> jedis.setex(
                         ticket.value,
-                        3600 * 6,
+                        60,
                         Json.encodeToString(subscription.toTicketRecord(ticket))
                     )
                 }
