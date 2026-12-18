@@ -12,13 +12,21 @@ import no.nav.security.token.support.v3.TokenValidationContextPrincipal
 import no.nav.security.token.support.v3.tokenValidationSupport
 
 internal const val TOKENX = "BrukerTokenX"
+internal const val AZURE_AD = "AzureAD"
 internal const val AZURE_OR_TOKENX = "AzureOrTokenX"
+internal const val NOTIFY_SUBSCRIBERS_PERMISSION = "notify-subscribers"
 
 private const val TOKEN_X_ISSUER = "TokenX"
 
 
 fun Application.configureAuthentication() {
     val config = this.environment.config
+
+    val azureAd = config.configList("no.nav.security.jwt.issuers")
+        .single { it.property("issuer_name").getString() == AZURE_AD }
+    val azureAudience = azureAd.property("accepted_audience").getString()
+    require(azureAudience.isNotBlank() && azureAudience != "null") { "AzureAD audience must be configured" }
+
     val tokenX = config.configList("no.nav.security.jwt.issuers")
         .single { it.property("issuer_name").getString() == TOKEN_X_ISSUER }
     val audience = tokenX.property("accepted_audience").getString()
@@ -26,6 +34,12 @@ fun Application.configureAuthentication() {
 
     install(Authentication) {
         tokenValidationSupport(config = config, name = AZURE_OR_TOKENX)
+        tokenValidationSupport(
+            name = AZURE_AD,
+            config = TokenSupportConfig(
+                IssuerConfig(AZURE_AD, azureAd.property("discoveryurl").getString(), listOf(azureAudience))
+            )
+        )
         tokenValidationSupport(
             name = TOKENX,
             config = TokenSupportConfig(
@@ -42,6 +56,16 @@ internal enum class BrukerClaimError { InvalidPid, InsufficientAssurance }
 
 internal fun ApplicationCall.getClaim(name: String): Any? =
     principal<TokenValidationContextPrincipal>()?.context?.anyValidClaims?.get(name)
+
+internal fun ApplicationCall.canNotifySubscribers(): Boolean {
+    val claims = principal<TokenValidationContextPrincipal>()
+        ?.context?.getJwtToken(AZURE_AD)?.jwtTokenClaims ?: return false
+    return if (claims.get("idtyp") == "app") {
+        (claims.get("roles") as? List<*>)?.contains(NOTIFY_SUBSCRIBERS_PERMISSION) == true
+    } else {
+        (claims.get("scp") as? String)?.split(' ')?.contains(NOTIFY_SUBSCRIBERS_PERMISSION) == true
+    }
+}
 
 internal fun ApplicationCall.validatedBrukerPid(): Either<BrukerClaimError, String> = either {
     val assurance = getClaim("acr") as? String

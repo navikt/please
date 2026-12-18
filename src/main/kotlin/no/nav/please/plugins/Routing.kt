@@ -57,13 +57,19 @@ fun Application.configureRouting(
                 }
             }
         }
-        authenticate(AZURE_OR_TOKENX) {
+        authenticate(AZURE_AD) {
             post("/notify-subscribers") {
+                if (!call.canNotifySubscribers()) {
+                    logger.warn("Denied notify-subscribers request: missing required permission")
+                    call.respond(HttpStatusCode.Forbidden)
+                    return@post
+                }
                 val dialogNotification = call.receive<NyDialogNotification>()
                 call.respond(status = HttpStatusCode.OK, message = "")
                 publishMessage(dialogNotification)
             }
-
+        }
+        authenticate(AZURE_OR_TOKENX) {
             post("/ws-auth-ticket") {
                 either {
                     val subscription = call.authorizedEmployeeSubscription(navEmployeeIsAuthorized).bind()
