@@ -64,7 +64,6 @@ fun TicketStoreError.toGenerateTicketError(): GenerateTicketError {
 }
 
 class WsTicketHandler(private val ticketStore: TicketStore) {
-    // TODO: Only allow 1 ticket per sub
     suspend fun consumeTicket(ticket: WellFormedTicket): Either<ConsumeTicketError, ValidatedTicket> {
         return either {
             val subscription = ticketStore.takeSubscription(ticket).bind()

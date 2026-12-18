@@ -81,12 +81,16 @@ fun Application.configureRouting(
             post("/ws-auth-ticket/bruker") {
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 either {
-                    val pid = call.validatedBrukerPid().mapLeft { BrukerTicketError.InvalidUser }.bind()
-                    ticketHandler.generateTicket(BrukerSubscription(pid))
-                        .mapLeft { BrukerTicketError.TicketUnavailable }
-                        .bind()
+                    val pid = call.validatedBrukerPid()
+                        .mapLeft { BrukerTicketError.InvalidUser }.bind()
+                    val ticket = ticketHandler.generateTicket(BrukerSubscription(pid))
+                        .mapLeft {
+                            it.log()
+                            BrukerTicketError.TicketUnavailable
+                        }.bind()
+                    call.respondText { ticket.value }
                 }
-                    .fold({ error ->
+                    .mapLeft { error ->
                         when (error) {
                             BrukerTicketError.InvalidUser ->
                                 call.respondTicketProblem(HttpStatusCode.Forbidden, "Required user claims are missing or invalid")
@@ -95,9 +99,7 @@ fun Application.configureRouting(
                                 call.respondTicketProblem(HttpStatusCode.InternalServerError, "Could not issue ticket")
                             }
                         }
-                    },
-                    { ticket -> call.respondText(ticket.value) }
-                )
+                    }
             }
         }
     }
