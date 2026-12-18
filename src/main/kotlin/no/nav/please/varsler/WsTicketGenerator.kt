@@ -1,9 +1,7 @@
 package no.nav.please.varsler
 
 import arrow.core.Either
-import arrow.core.left
 import arrow.core.raise.either
-import arrow.core.right
 import io.valkey.exceptions.JedisException
 import kotlinx.serialization.Serializable
 import no.nav.please.errorUtil.LoggableError
@@ -19,9 +17,8 @@ data class TicketRequest(
 sealed class ConnectionTicket {
     companion object {
         fun of(value: String): Either<InvalidTicket, WellFormedTicket> {
-            return runCatching { UUID.fromString(value) }
-                .getOrNull()?.let { WellFormedTicket(it.toString()).right() }
-                ?: InvalidTicket.left()
+            return Either.catch { WellFormedTicket(UUID.fromString(value).toString()) }
+                .mapLeft { InvalidTicket }
         }
     }
 }
@@ -30,12 +27,12 @@ class ValidatedTicket(val value: String, val subscription: Subscription): Connec
 data object InvalidTicket: ConnectionTicket()
 
 interface TicketStore {
-    suspend fun getSubscription(ticket: WellFormedTicket): Either<GetSubscriptionError, Subscription>
+    suspend fun takeSubscription(ticket: WellFormedTicket): Either<GetSubscriptionError, Subscription>
     suspend fun addSubscription(token: WellFormedTicket, ticket: Subscription): Either<TicketStoreError, Unit>
-    suspend fun removeSubscription(ticket: WellFormedTicket): Either<TicketStoreError, Unit>
 }
 
 sealed interface ConsumeTicketError
+data object InvalidStoredSubscription : ConsumeTicketError
 class TicketHandlerSubscriptionNotFoundError(val ticket: WellFormedTicket) : ConsumeTicketError
 class TicketHandlerRedisError(val operationDescription: String, val jedisError: JedisException) : ConsumeTicketError, GenerateTicketError {
     override fun log() {
@@ -54,6 +51,7 @@ fun GetSubscriptionError.toConsumeTicketError(): ConsumeTicketError {
         is SubscriptionNotFoundError -> TicketHandlerSubscriptionNotFoundError(this.ticket)
         is JedisTicketStoreError -> TicketHandlerRedisError(this.operationDescription, this.jedisError)
         is UknownTicketStoreError -> TicketHandlerUnknownError(this.operationDescription, this.error)
+        InvalidTicketRecord -> InvalidStoredSubscription
     }
 }
 
@@ -66,17 +64,15 @@ fun TicketStoreError.toGenerateTicketError(): GenerateTicketError {
 }
 
 class WsTicketHandler(private val ticketStore: TicketStore) {
-    // TODO: Only allow 1 ticket per sub
     suspend fun consumeTicket(ticket: WellFormedTicket): Either<ConsumeTicketError, ValidatedTicket> {
         return either {
-            val subscription = ticketStore.getSubscription(ticket).bind()
+            val subscription = ticketStore.takeSubscription(ticket).bind()
             ValidatedTicket(ticket.value, subscription)
         }.mapLeft { it.toConsumeTicketError() }
     }
-    suspend fun generateTicket(subject: String, payload: TicketRequest): Either<GenerateTicketError, WellFormedTicket> {
+    suspend fun generateTicket(subscription: Subscription): Either<GenerateTicketError, WellFormedTicket> {
         return either {
             val ticket = WellFormedTicket(UUID.randomUUID().toString())
-            val subscription = Subscription(subject ,ticket.value, payload.subscriptionKey, payload.events ?: EventType.entries)
             ticketStore.addSubscription(ticket, subscription).bind()
             ticket
         }.mapLeft { it.toGenerateTicketError() }

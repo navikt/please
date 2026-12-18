@@ -2,17 +2,21 @@ package no.nav.please.plugins
 
 import arrow.core.Either
 import arrow.core.left
+import arrow.core.raise.context.bind
 import arrow.core.raise.either
+import arrow.core.raise.ensureNotNull
 import arrow.core.right
 import io.valkey.JedisPooled
 import io.valkey.exceptions.JedisException
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 import no.nav.please.retry.Retry.Companion.withRetry
-import no.nav.please.varsler.Subscription
-import no.nav.please.varsler.TicketStore
-import no.nav.please.varsler.WellFormedTicket
+import no.nav.please.varsler.*
 import org.slf4j.LoggerFactory
+import kotlin.let
 
 sealed interface TicketStoreError: GetSubscriptionError
 class JedisTicketStoreError(val operationDescription: String, val jedisError: JedisException): TicketStoreError
@@ -21,7 +25,7 @@ class UknownTicketStoreError(val operationDescription: String,val error: Throwab
 // Get subscription errors
 sealed interface GetSubscriptionError
 class SubscriptionNotFoundError(val ticket: WellFormedTicket): GetSubscriptionError
-
+data object InvalidTicketRecord : GetSubscriptionError
 
 fun Throwable.toTicketStoreErrorCause(operationDescription: String): TicketStoreError {
     return when (this) {
@@ -33,34 +37,61 @@ fun Throwable.toTicketStoreErrorCause(operationDescription: String): TicketStore
 fun String?.notNullOrSubscriptionNotFoundError(ticket: WellFormedTicket): Either<SubscriptionNotFoundError ,String> {
     return this?.right() ?: SubscriptionNotFoundError(ticket).left()
 }
-fun String.jsonDecodeWitheEither(): Either<TicketStoreError, Subscription> {
-    return Either.catch {
-        Json.decodeFromString<Subscription>(this)
-    }.mapLeft { it.toTicketStoreErrorCause("get subscription (json decode error)") }
-}
+@Serializable
+private data class EmployeeTicketRecord(
+    val sub: String,
+    val connectionTicket: String,
+    val subscriptionKey: String,
+    val events: List<EventType>
+)
+
+@Serializable
+private class BrukerTicketRecord(val pid: String)
+
+private fun AnsattSubscription.toTicketRecord(ticket: WellFormedTicket): EmployeeTicketRecord =
+    EmployeeTicketRecord(sub, ticket.value, subscriptionKey, events)
+
+private fun BrukerSubscription.toTicketRecord(): BrukerTicketRecord =
+    BrukerTicketRecord(pid)
+
+private fun String.decodeSubscription(): Either<GetSubscriptionError, Subscription> =
+    Either.catch {
+        val record = Json.parseToJsonElement(this).jsonObject
+        if ("pid" in record) {
+            BrukerSubscription(Json.decodeFromJsonElement<BrukerTicketRecord>(record).pid)
+        } else {
+            val employee = Json.decodeFromJsonElement<EmployeeTicketRecord>(record)
+            AnsattSubscription(employee.sub, employee.subscriptionKey, employee.events)
+        }
+    }.mapLeft { InvalidTicketRecord }
 
 val logger = LoggerFactory.getLogger(RedisTicketStore::class.java)
 class RedisTicketStore(val jedis: JedisPooled): TicketStore {
-    override suspend fun getSubscription(ticket: WellFormedTicket): Either<GetSubscriptionError, Subscription> {
+    override suspend fun takeSubscription(ticket: WellFormedTicket): Either<GetSubscriptionError, Subscription> {
         return either {
-            val subscriptionRaw = withRetry { jedis[ticket.value] }
-                .mapLeft { it.latestException.toTicketStoreErrorCause("get subscription") }.bind()
-            val notNullSubscription = subscriptionRaw.notNullOrSubscriptionNotFoundError(ticket).bind()
-            notNullSubscription.jsonDecodeWitheEither().bind()
+            Either.catch { jedis.getDel(ticket.value) }
+                .mapLeft { it.toTicketStoreErrorCause("redeem subscription") }.bind()
+                .notNullOrSubscriptionNotFoundError(ticket).bind()
+                .decodeSubscription().bind()
         }
     }
 
     override suspend fun addSubscription(ticket: WellFormedTicket, subscription: Subscription): Either<TicketStoreError, Unit> {
         return withRetry {
-                jedis.setex(ticket.value, 3600*6, Json.encodeToString(subscription))
+                when (subscription) {
+                    is BrukerSubscription -> jedis.setex(
+                        ticket.value,
+                        60,
+                        Json.encodeToString(subscription.toTicketRecord())
+                    )
+                    is AnsattSubscription -> jedis.setex(
+                        ticket.value,
+                        60,
+                        Json.encodeToString(subscription.toTicketRecord(ticket))
+                    )
+                }
                 Unit
             }.mapLeft { it.latestException.toTicketStoreErrorCause("add subscription") }
     }
 
-    override suspend fun removeSubscription(ticket: WellFormedTicket): Either<TicketStoreError, Unit> {
-        return withRetry {
-            jedis.del(ticket.value)
-            Unit
-        }.mapLeft { it.latestException.toTicketStoreErrorCause("remove subscription") }
-    }
 }

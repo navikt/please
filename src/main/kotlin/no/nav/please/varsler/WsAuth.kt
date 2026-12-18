@@ -34,6 +34,11 @@ sealed class AuthResult {
 
 sealed interface TicketAuthError
 sealed interface AuthFailedTechnicalError: LoggableError
+data object AuthFailedStoredSubscription : TicketAuthError, AuthFailedTechnicalError {
+    override fun log() {
+        logger.error("Stored WebSocket subscription could not be decoded")
+    }
+}
 data object AuthFailedInvalidTicketError : TicketAuthError
 data class AuthFailedTicketNotFound(val ticket: WellFormedTicket) : TicketAuthError
 data class AuthFailedRedisError(val operationDescription: String, val jedisError: JedisException) : TicketAuthError, AuthFailedTechnicalError {
@@ -52,6 +57,7 @@ fun ConsumeTicketError.toTicketAuthError(): TicketAuthError = when (this) {
     is TicketHandlerRedisError -> AuthFailedRedisError(this.operationDescription, this.jedisError)
     is TicketHandlerSubscriptionNotFoundError -> AuthFailedTicketNotFound(this.ticket)
     is TicketHandlerUnknownError -> AuthFailedUnknownError(this.operationDescription, this.error)
+    InvalidStoredSubscription -> AuthFailedStoredSubscription
 }
 
 suspend fun DefaultWebSocketServerSession.tryAuthenticateWithMessage(frame: Frame, ticketHandler: WsTicketHandler): AuthResult {
