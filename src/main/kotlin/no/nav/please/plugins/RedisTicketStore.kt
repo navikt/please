@@ -2,7 +2,9 @@ package no.nav.please.plugins
 
 import arrow.core.Either
 import arrow.core.left
+import arrow.core.raise.context.bind
 import arrow.core.raise.either
+import arrow.core.raise.ensureNotNull
 import arrow.core.right
 import io.valkey.JedisPooled
 import io.valkey.exceptions.JedisException
@@ -14,6 +16,7 @@ import kotlinx.serialization.json.jsonObject
 import no.nav.please.retry.Retry.Companion.withRetry
 import no.nav.please.varsler.*
 import org.slf4j.LoggerFactory
+import kotlin.let
 
 sealed interface TicketStoreError: GetSubscriptionError
 class JedisTicketStoreError(val operationDescription: String, val jedisError: JedisException): TicketStoreError
@@ -66,16 +69,10 @@ val logger = LoggerFactory.getLogger(RedisTicketStore::class.java)
 class RedisTicketStore(val jedis: JedisPooled): TicketStore {
     override suspend fun takeSubscription(ticket: WellFormedTicket): Either<GetSubscriptionError, Subscription> {
         return either {
-            val subscriptionRaw = Either.catch {
-                // Atomic GET and DEL, including on the Redis version used by tests.
-                jedis.eval(
-                    "local value = redis.call('GET', KEYS[1]); if value then redis.call('DEL', KEYS[1]); end; return value",
-                    listOf(ticket.value),
-                    emptyList()
-                ) as String?
-            }.mapLeft { it.toTicketStoreErrorCause("redeem subscription") }.bind()
-            val notNullSubscription = subscriptionRaw.notNullOrSubscriptionNotFoundError(ticket).bind()
-            notNullSubscription.decodeSubscription().bind()
+            Either.catch { jedis.getDel(ticket.value) }
+                .mapLeft { it.toTicketStoreErrorCause("redeem subscription") }.bind()
+                .notNullOrSubscriptionNotFoundError(ticket).bind()
+                .decodeSubscription().bind()
         }
     }
 
