@@ -57,11 +57,13 @@ spec:
     inbound:
       rules:
         - application: veilarbdialog
-          namespace: pto
-          cluster: prod-fss
-        - application: veilarbdialog
           namespace: dab
           cluster: prod-gcp
+          permissions:
+            scopes:
+              - notify-subscribers
+            roles:
+              - notify-subscribers
         - application: veilarbpersonflate
           namespace: poao
           cluster: prod-gcp
