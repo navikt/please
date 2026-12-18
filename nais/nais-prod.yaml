@@ -67,6 +67,8 @@ spec:
         - application: veilarbpersonflate
           namespace: poao
           cluster: prod-gcp
+        - application: arbeidsrettet-dialog
+          namespace: dab
     outbound:
       rules:
         - application: poao-tilgang
