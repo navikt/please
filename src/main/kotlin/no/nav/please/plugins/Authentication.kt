@@ -60,11 +60,8 @@ internal fun ApplicationCall.getClaim(name: String): Any? =
 internal fun ApplicationCall.canNotifySubscribers(): Boolean {
     val claims = principal<TokenValidationContextPrincipal>()
         ?.context?.getJwtToken(AZURE_AD)?.jwtTokenClaims ?: return false
-    return if (claims.get("idtyp") == "app") {
+    return claims.get("idtyp") == "app" &&
         (claims.get("roles") as? List<*>)?.contains(NOTIFY_SUBSCRIBERS_PERMISSION) == true
-    } else {
-        (claims.get("scp") as? String)?.split(' ')?.contains(NOTIFY_SUBSCRIBERS_PERMISSION) == true
-    }
 }
 
 internal fun ApplicationCall.validatedBrukerPid(): Either<BrukerClaimError, String> = either {

@@ -60,7 +60,7 @@ fun Application.configureRouting(
         authenticate(AZURE_AD) {
             post("/notify-subscribers") {
                 if (!call.canNotifySubscribers()) {
-                    logger.warn("Denied notify-subscribers request: missing required permission")
+                    logger.warn("Denied notify-subscribers request: requires an Entra app token with the notify-subscribers role")
                     call.respond(HttpStatusCode.Forbidden)
                     return@post
                 }

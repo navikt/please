@@ -76,32 +76,17 @@ class ApplicationTest : StringSpec({
         server.shutdown()
     }
 
-    "should allow notifications with the required user scope or application role" {
+    "should allow notifications with an Entra app token with the required role" {
         withMocks { client ->
-            val allowedClaims = listOf(
-                mapOf("scp" to "defaultaccess notify-subscribers other-scope"),
-                mapOf("idtyp" to "app", "roles" to listOf("access_as_application", "notify-subscribers"))
-            )
-            for (claims in allowedClaims) {
-                val response = client.post("/notify-subscribers") {
-                    bearerAuth(server.issueToken(claims = claims).serialize())
-                    contentType(ContentType.Application.Json)
-                    setBody("""{ "subscriptionKey": "test-subscription", "eventType": "NY_DIALOGMELDING_FRA_BRUKER_TIL_NAV" }""")
-                }
-                withClue("Expected access for $claims") {
-                    response.status shouldBe HttpStatusCode.OK
-                }
-            }
+            client.notifySubscribers("test-subscription", EventType.NY_DIALOGMELDING_FRA_BRUKER_TIL_NAV)
         }
     }
 
-    "should reject notifications without the required permission before reading the body" {
+    "should reject Entra user tokens and app tokens without the required role before reading the body" {
         withMocks { client ->
             val deniedClaims = listOf(
-                emptyMap(),
-                mapOf("scp" to "defaultaccess"),
-                mapOf("scp" to "notify-subscribers-extra"),
-                mapOf("scp" to listOf("notify-subscribers")),
+                mapOf("scp" to "defaultaccess notify-subscribers other-scope"),
+                mapOf("idtyp" to "user", "roles" to listOf("notify-subscribers")),
                 mapOf("roles" to listOf("notify-subscribers")),
                 mapOf("idtyp" to "app", "scp" to "notify-subscribers"),
                 mapOf("idtyp" to "app", "roles" to listOf("access_as_application")),
@@ -120,14 +105,13 @@ class ApplicationTest : StringSpec({
         }
     }
 
-    "should reject TokenX authentication for notifications even with Entra permissions" {
+    "should reject a TokenX token even with the required app claims and audience" {
         withMocks { client ->
             val response = client.post("/notify-subscribers") {
                 bearerAuth(citizenToken(mapOf(
-                    "client_id" to "dev-gcp:poao:veilarbpersonflate",
-                    "scp" to "notify-subscribers",
+                    "idtyp" to "app",
                     "roles" to listOf("notify-subscribers")
-                )))
+                ), audience = "default"))
                 contentType(ContentType.Application.Json)
                 setBody("{")
             }
@@ -456,8 +440,8 @@ suspend fun HttpClient.getWsToken(subscriptionKey: String, accessToken: String, 
 suspend fun HttpClient.notifySubscribers(subscriptionKey: String, eventType: EventType) {
     this.post("/notify-subscribers") {
         bearerAuth(ApplicationTest.server.issueToken(
-            subject = "Z123123",
-            claims = mapOf("scp" to "notify-subscribers")
+            subject = "veilarbdialog",
+            claims = mapOf("idtyp" to "app", "roles" to listOf("access_as_application", "notify-subscribers"))
         ).serialize())
         contentType(ContentType.Application.Json)
         setBody("""{ "subscriptionKey": "$subscriptionKey", "eventType": "${eventType.name}" }""")
