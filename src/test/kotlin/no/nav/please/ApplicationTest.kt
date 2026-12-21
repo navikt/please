@@ -120,18 +120,61 @@ class ApplicationTest : StringSpec({
         }
     }
 
-    "should reject TokenX authentication for notifications even with Entra permissions" {
+    "should deliver a dialog notification from veilarbdialog with a matching norskIdent" {
         withMocks { client ->
-            val response = client.post("/notify-subscribers") {
-                bearerAuth(citizenToken(mapOf(
+            val norskIdent = "12345678910"
+            val eventType = EventType.NY_DIALOGMELDING_FRA_BRUKER_TIL_NAV
+            val employeeTicket = client.getWsToken(norskIdent, getAzureToken("Z123123"))
+            val token = citizenToken(mapOf("client_id" to "dev-gcp:dab:veilarbdialog", "pid" to norskIdent))
+
+            client.webSocket("/ws") {
+                awaitAuthInTest(employeeTicket)
+                receiveAfter {
+                    client.post("/notify-subscribers") {
+                        bearerAuth(token)
+                        contentType(ContentType.Application.Json)
+                        setBody("""{ "subscriptionKey": "$norskIdent", "eventType": "${eventType.name}" }""")
+                    }.status shouldBe HttpStatusCode.OK
+                } shouldBe eventType
+                close(CloseReason(CloseReason.Codes.NORMAL, "Bye"))
+            }
+        }
+    }
+
+    "should deny TokenX notifications outside the allowed caller, norskIdent or event type" {
+        withMocks { client ->
+            val norskIdent = "12345678910"
+            val userEvent = EventType.NY_DIALOGMELDING_FRA_BRUKER_TIL_NAV
+            val claims = mapOf("client_id" to "dev-gcp:dab:veilarbdialog", "pid" to norskIdent)
+            val cases = listOf(
+                Triple(claims + mapOf(
                     "client_id" to "dev-gcp:poao:veilarbpersonflate",
                     "scp" to "notify-subscribers",
                     "roles" to listOf("notify-subscribers")
-                )))
-                contentType(ContentType.Application.Json)
-                setBody("{")
+                ), norskIdent, userEvent),
+                Triple(claims + ("client_id" to "prod-gcp:dab:veilarbdialog"), norskIdent, userEvent),
+                Triple(claims - "pid", norskIdent, userEvent),
+                Triple(claims, "11111178910", userEvent),
+                Triple(claims, norskIdent, EventType.NY_DIALOGMELDING_FRA_NAV_TIL_BRUKER)
+            )
+            for ((tokenClaims, subscriptionKey, eventType) in cases) {
+                client.post("/notify-subscribers") {
+                    bearerAuth(citizenToken(tokenClaims))
+                    contentType(ContentType.Application.Json)
+                    setBody("""{ "subscriptionKey": "$subscriptionKey", "eventType": "${eventType.name}" }""")
+                }.status shouldBe HttpStatusCode.Forbidden
             }
-            response.status shouldBe HttpStatusCode.Unauthorized
+        }
+    }
+
+    "should reject TokenX notifications with the wrong audience" {
+        withMocks { client ->
+            client.post("/notify-subscribers") {
+                bearerAuth(citizenToken(
+                    mapOf("client_id" to "dev-gcp:dab:veilarbdialog", "pid" to "12345678910"),
+                    audience = "other-app"
+                ))
+            }.status shouldBe HttpStatusCode.Unauthorized
         }
     }
 
@@ -387,6 +430,7 @@ class ApplicationTest : StringSpec({
                 "no.nav.security.jwt.issuers.1.issuer_name" to "TokenX",
                 "no.nav.security.jwt.issuers.1.discoveryurl" to server.wellKnownUrl("tokenx").toString(),
                 "no.nav.security.jwt.issuers.1.accepted_audience" to "please-tokenx",
+                "nais.cluster" to "dev-gcp",
                 "topic.ny-dialog" to testTopic,
                 "valkey.host" to "rediss://localhost:6379",
                 "valkey.channel" to "dab.dialog-events-v1",
