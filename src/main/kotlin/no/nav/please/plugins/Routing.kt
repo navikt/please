@@ -24,10 +24,6 @@ fun Application.configureRouting(
     pingRedis: PingRedis,
     ticketHandler: WsTicketHandler,
     navEmployeeIsAuthorized: NavEmployeeIsAuthorized) {
-    val cluster = environment.config.property("nais.cluster").getString()
-    require(cluster.isNotBlank() && cluster != "null") { "Nais cluster must be configured" }
-    val dialogTokenXClientId = "$cluster:dab:veilarbdialog"
-
     suspend fun redisHealthStatus(): Pair<Boolean, String> {
         val pingResult = pingRedis()
         return pingResult.fold(
@@ -61,18 +57,16 @@ fun Application.configureRouting(
                 }
             }
         }
-        authenticate(AZURE_AD, TOKENX) {
+        authenticate(AZURE_AD) {
             post("/notify-subscribers") {
-                call.canNotifySubscribers(dialogTokenXClientId).fold(
-                    { error ->
-                        logger.warn("Denied notify-subscribers request: {}", error)
-                        call.respond(error.status)
-                    },
-                    { notification ->
-                        call.respond(status = HttpStatusCode.OK, message = "")
-                        publishMessage(notification)
-                    }
-                )
+                if (!call.canNotifySubscribers()) {
+                    logger.warn("Denied notify-subscribers request: requires an Entra app token with the notify-subscribers role")
+                    call.respond(HttpStatusCode.Forbidden)
+                    return@post
+                }
+                val dialogNotification = call.receive<NyDialogNotification>()
+                call.respond(status = HttpStatusCode.OK, message = "")
+                publishMessage(dialogNotification)
             }
         }
         authenticate(AZURE_OR_TOKENX) {
@@ -113,36 +107,6 @@ fun Application.configureRouting(
                         }
                     }
             }
-        }
-    }
-}
-
-private enum class NotificationAccessError(val status: HttpStatusCode = HttpStatusCode.Forbidden) {
-    UnknownAuthType(HttpStatusCode.Unauthorized),
-    MissingEntraPermission,
-    UnauthorizedTokenXClient,
-    InvalidNorskIdent,
-    SubscriptionMismatch,
-    DisallowedEvent
-}
-
-private suspend fun ApplicationCall.canNotifySubscribers(
-    allowedTokenXClientId: String
-): Either<NotificationAccessError, NyDialogNotification> = either {
-    when (val auth = resolveAuthType().mapLeft { NotificationAccessError.UnknownAuthType }.bind()) {
-        is AuthType.Entra -> {
-            ensure(auth.hasNotifySubscribersPermission()) { NotificationAccessError.MissingEntraPermission }
-            receive<NyDialogNotification>()
-        }
-        is AuthType.TokenX -> {
-            ensure(auth.isTokenXClient(allowedTokenXClientId)) { NotificationAccessError.UnauthorizedTokenXClient }
-            val norskIdent = auth.tokenXNorskIdent().mapLeft { NotificationAccessError.InvalidNorskIdent }.bind()
-            val notification = receive<NyDialogNotification>()
-            ensure(notification.subscriptionKey == norskIdent) { NotificationAccessError.SubscriptionMismatch }
-            ensure(notification.eventType == EventType.NY_DIALOGMELDING_FRA_BRUKER_TIL_NAV) {
-                NotificationAccessError.DisallowedEvent
-            }
-            notification
         }
     }
 }

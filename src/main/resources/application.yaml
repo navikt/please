@@ -11,9 +11,6 @@ ktor:
 topic:
   ny-dialog: "dab.dialog-events-v1"
 
-nais:
-  cluster: "$NAIS_CLUSTER_NAME:null"
-
 valkey:
   host: "$REDIS_URI_PLEASE:null"
   username: "$REDIS_USERNAME_PLEASE:null"
