@@ -43,7 +43,7 @@ data object AuthFailedInvalidTicketError : TicketAuthError
 data class AuthFailedTicketNotFound(val ticket: WellFormedTicket) : TicketAuthError
 data class AuthFailedRedisError(val operationDescription: String, val jedisError: JedisException) : TicketAuthError, AuthFailedTechnicalError {
     override fun log() {
-        logger.error("Failed to authenticate on websocket: Redis error on:$operationDescription", jedisError)
+        logger.error("Failed to authenticate on websocket: Redis error on:$operationDescription - ${jedisError.message}", jedisError)
     }
 }
 

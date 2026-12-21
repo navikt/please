@@ -70,7 +70,7 @@ class RedisTicketStore(val jedis: JedisPooled): TicketStore {
     override suspend fun takeSubscription(ticket: WellFormedTicket): Either<GetSubscriptionError, Subscription> {
         return either {
             Either.catch { jedis.getDel(ticket.value) }
-                .mapLeft { it.toTicketStoreErrorCause("redeem subscription") }.bind()
+                .mapLeft { it.toTicketStoreErrorCause("getDel subscription") }.bind()
                 .notNullOrSubscriptionNotFoundError(ticket).bind()
                 .decodeSubscription().bind()
         }
