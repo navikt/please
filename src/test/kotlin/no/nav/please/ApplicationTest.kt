@@ -76,6 +76,71 @@ class ApplicationTest : StringSpec({
         server.shutdown()
     }
 
+    "should allow notifications with the required user scope or application role" {
+        withMocks { client ->
+            val allowedClaims = listOf(
+                mapOf("scp" to "defaultaccess notify-subscribers other-scope"),
+                mapOf("idtyp" to "app", "roles" to listOf("access_as_application", "notify-subscribers"))
+            )
+            for (claims in allowedClaims) {
+                val response = client.post("/notify-subscribers") {
+                    bearerAuth(server.issueToken(claims = claims).serialize())
+                    contentType(ContentType.Application.Json)
+                    setBody("""{ "subscriptionKey": "test-subscription", "eventType": "NY_DIALOGMELDING_FRA_BRUKER_TIL_NAV" }""")
+                }
+                withClue("Expected access for $claims") {
+                    response.status shouldBe HttpStatusCode.OK
+                }
+            }
+        }
+    }
+
+    "should reject notifications without the required permission before reading the body" {
+        withMocks { client ->
+            val deniedClaims = listOf(
+                emptyMap(),
+                mapOf("scp" to "defaultaccess"),
+                mapOf("scp" to "notify-subscribers-extra"),
+                mapOf("scp" to listOf("notify-subscribers")),
+                mapOf("roles" to listOf("notify-subscribers")),
+                mapOf("idtyp" to "app", "scp" to "notify-subscribers"),
+                mapOf("idtyp" to "app", "roles" to listOf("access_as_application")),
+                mapOf("idtyp" to "app", "roles" to "notify-subscribers")
+            )
+            for (claims in deniedClaims) {
+                val response = client.post("/notify-subscribers") {
+                    bearerAuth(server.issueToken(claims = claims).serialize())
+                    contentType(ContentType.Application.Json)
+                    setBody("{")
+                }
+                withClue("Expected rejection for $claims") {
+                    response.status shouldBe HttpStatusCode.Forbidden
+                }
+            }
+        }
+    }
+
+    "should reject TokenX authentication for notifications even with Entra permissions" {
+        withMocks { client ->
+            val response = client.post("/notify-subscribers") {
+                bearerAuth(citizenToken(mapOf(
+                    "client_id" to "dev-gcp:poao:veilarbpersonflate",
+                    "scp" to "notify-subscribers",
+                    "roles" to listOf("notify-subscribers")
+                )))
+                contentType(ContentType.Application.Json)
+                setBody("{")
+            }
+            response.status shouldBe HttpStatusCode.Unauthorized
+        }
+    }
+
+    "should require authentication for notifications" {
+        withMocks { client ->
+            client.post("/notify-subscribers").status shouldBe HttpStatusCode.Unauthorized
+        }
+    }
+
     "should notify subscribers on new dialog-message" {
         withMocks { client ->
             val veileder1 = "Z123123"
@@ -316,7 +381,7 @@ class ApplicationTest : StringSpec({
             val wellKnownUrl = server.wellKnownUrl(acceptedIssuer)
             config = MapApplicationConfig(
                 "no.nav.security.jwt.issuers.size" to "2",
-                "no.nav.security.jwt.issuers.0.issuer_name" to acceptedIssuer,
+                "no.nav.security.jwt.issuers.0.issuer_name" to "AzureAD",
                 "no.nav.security.jwt.issuers.0.discoveryurl" to "$wellKnownUrl",
                 "no.nav.security.jwt.issuers.0.accepted_audience" to acceptedAudience,
                 "no.nav.security.jwt.issuers.1.issuer_name" to "TokenX",
@@ -390,7 +455,10 @@ suspend fun HttpClient.getWsToken(subscriptionKey: String, accessToken: String, 
 
 suspend fun HttpClient.notifySubscribers(subscriptionKey: String, eventType: EventType) {
     this.post("/notify-subscribers") {
-        bearerAuth(ApplicationTest.server.issueToken(subject = "Z123123").serialize())
+        bearerAuth(ApplicationTest.server.issueToken(
+            subject = "Z123123",
+            claims = mapOf("scp" to "notify-subscribers")
+        ).serialize())
         contentType(ContentType.Application.Json)
         setBody("""{ "subscriptionKey": "$subscriptionKey", "eventType": "${eventType.name}" }""")
     }.status shouldBe HttpStatusCode.OK
