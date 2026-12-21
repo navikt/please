@@ -105,7 +105,20 @@ class ApplicationTest : StringSpec({
         }
     }
 
-    "should reject a TokenX token even with the required app claims and audience" {
+    "should reject a TokenX notification from veilarbdialog even for the user in the token" {
+        withMocks { client ->
+            val pid = "12345678910"
+            val token = citizenToken(mapOf("client_id" to "dev-gcp:dab:veilarbdialog", "pid" to pid))
+
+            client.post("/notify-subscribers") {
+                bearerAuth(token)
+                contentType(ContentType.Application.Json)
+                setBody("""{ "subscriptionKey": "$pid", "eventType": "NY_DIALOGMELDING_FRA_BRUKER_TIL_NAV" }""")
+            }.status shouldBe HttpStatusCode.Unauthorized
+        }
+    }
+
+    "should reject a TokenX token even with the required Entra app claims and audience" {
         withMocks { client ->
             val response = client.post("/notify-subscribers") {
                 bearerAuth(citizenToken(mapOf(
