@@ -70,7 +70,11 @@ fun Application.configureRedis(): Triple<PublishMessage, PingRedis, TicketStore>
             jedisPool.publish(channel, Json.encodeToString(message))
         }
             .onLeft { log.error("Failed to publish message to redis", it.latestException) }
-            .onRight { numReceivers -> log.info("Published to $numReceivers") }
+            .onRight { numReceivers ->
+                if (numReceivers != 0L) {
+                    log.info("Published to $numReceivers")
+                }
+            }
     }
     val pingRedis: PingRedis = {
         withTimeoutOrNull(1_000) {
