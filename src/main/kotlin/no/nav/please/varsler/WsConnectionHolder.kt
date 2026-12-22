@@ -43,7 +43,7 @@ object WsConnectionHolder {
             numConnectionMetric.incrementAndGet()
             listeners.orEmpty() + wsListener
         }
-        logger.info("Adding new listener")
+        logger.info("Adding new listener - key:${wsListener.subscription.subscriptionKey} - events:${wsListener.subscription.events}")
     }
     suspend fun removeListener(wsListener: WsListener) {
         dialogListeners.computeIfPresent(wsListener.subscription.subscriptionKey) { _, listeners ->
