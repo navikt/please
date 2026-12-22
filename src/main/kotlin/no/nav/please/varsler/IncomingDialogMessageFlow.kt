@@ -35,7 +35,10 @@ object IncomingDialogMessageFlow {
             logger.info("Launched coroutine for polling...")
             subscribeConfig
                 .withScope(coroutineScope)
-                .onMessage { message -> messageFlow.emit(message) }
+                .onMessage { message ->
+                    logger.info("Publishing message to message-flow")
+                    messageFlow.emit(message)
+                }
                 .onSubscribe {
                     logger.info("Successfully subscribed to redis")
                     isStartedState.emit(true)

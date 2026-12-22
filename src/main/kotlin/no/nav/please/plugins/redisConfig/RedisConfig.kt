@@ -46,7 +46,11 @@ class JedisPubSubSubscription(val jedisArgs: PubsubConfigArgs, val scope: Corout
     suspend fun startSubscribeLoop() {
         val eventHandler = object : JedisPubSub() {
             override fun onMessage(channel: String?, message: String?) {
-                if (message == null) return
+                if (message == null) {
+                    log.info("Received empty message from Valkey")
+                    return
+                }
+                log.info("Received message from Valkey with content")
                 scope.launch { onMessage(message) }
             }
 
